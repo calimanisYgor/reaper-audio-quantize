@@ -128,10 +128,10 @@ local function shutdown()
   alive = false
   cancel_job()
   set_button(false)
-  if ctx then
+  if ctx and reaper.ImGui_DestroyContext then
     reaper.ImGui_DestroyContext(ctx)
-    ctx = nil
   end
+  ctx = nil
 end
 
 local function source_type(src)
@@ -776,146 +776,398 @@ local function division_label()
   return state.division
 end
 
-local function slider_int(label, value, lo, hi)
-  local changed, new_value = reaper.ImGui_SliderInt(ctx, label, value, lo, hi)
+local COL_TEXT = const("ImGui_Col_Text")
+local COL_BUTTON = const("ImGui_Col_Button")
+local COL_BUTTON_HOVERED = const("ImGui_Col_ButtonHovered")
+local COL_BUTTON_ACTIVE = const("ImGui_Col_ButtonActive")
+
+local INK = 0x0B0B10FF
+local PLUM = 0x23102FFF
+local GRAPE = 0x4A1F6FFF
+local ORCHID = 0x7B3FA6FF
+local MIST = 0xE7D8FFFF
+local MIST_DIM = 0xE7D8FFB0
+
+local theme_colors = {}
+local theme_vars = {}
+
+local function add_color(name, rgba)
+  local idx = const("ImGui_Col_" .. name)
+  if idx then
+    theme_colors[#theme_colors + 1] = { idx, rgba }
+  end
+end
+
+local function add_var(name, a, b)
+  local idx = const("ImGui_StyleVar_" .. name)
+  if idx then
+    theme_vars[#theme_vars + 1] = { idx, a, b }
+  end
+end
+
+add_color("Text", MIST)
+add_color("TextDisabled", MIST_DIM)
+add_color("WindowBg", INK)
+add_color("ChildBg", PLUM)
+add_color("PopupBg", PLUM)
+add_color("Border", GRAPE)
+add_color("BorderShadow", 0x00000000)
+add_color("FrameBg", GRAPE)
+add_color("FrameBgHovered", ORCHID)
+add_color("FrameBgActive", ORCHID)
+add_color("TitleBg", INK)
+add_color("TitleBgActive", PLUM)
+add_color("TitleBgCollapsed", INK)
+add_color("ScrollbarBg", INK)
+add_color("ScrollbarGrab", GRAPE)
+add_color("ScrollbarGrabHovered", ORCHID)
+add_color("ScrollbarGrabActive", ORCHID)
+add_color("CheckMark", MIST)
+add_color("SliderGrab", MIST)
+add_color("SliderGrabActive", MIST)
+add_color("Button", GRAPE)
+add_color("ButtonHovered", ORCHID)
+add_color("ButtonActive", ORCHID)
+add_color("Header", GRAPE)
+add_color("HeaderHovered", ORCHID)
+add_color("HeaderActive", ORCHID)
+add_color("Separator", GRAPE)
+add_color("SeparatorHovered", ORCHID)
+add_color("SeparatorActive", ORCHID)
+add_color("ResizeGrip", GRAPE)
+add_color("ResizeGripHovered", ORCHID)
+add_color("ResizeGripActive", ORCHID)
+add_color("PlotHistogram", ORCHID)
+add_color("PlotHistogramHovered", ORCHID)
+add_color("Tab", PLUM)
+add_color("TabHovered", ORCHID)
+add_color("TabSelected", GRAPE)
+add_color("NavHighlight", ORCHID)
+
+add_var("WindowRounding", 12)
+add_var("ChildRounding", 12)
+add_var("FrameRounding", 8)
+add_var("PopupRounding", 10)
+add_var("GrabRounding", 8)
+add_var("WindowBorderSize", 1)
+add_var("ChildBorderSize", 1)
+add_var("FrameBorderSize", 0)
+add_var("WindowPadding", 16, 14)
+add_var("FramePadding", 10, 7)
+add_var("ItemSpacing", 8, 8)
+add_var("ItemInnerSpacing", 8, 6)
+add_var("DisabledAlpha", 0.45)
+
+local function push_theme()
+  for i = 1, #theme_colors do
+    reaper.ImGui_PushStyleColor(ctx, theme_colors[i][1], theme_colors[i][2])
+  end
+  for i = 1, #theme_vars do
+    local var = theme_vars[i]
+    if var[3] == nil then
+      reaper.ImGui_PushStyleVar(ctx, var[1], var[2])
+    else
+      reaper.ImGui_PushStyleVar(ctx, var[1], var[2], var[3])
+    end
+  end
+end
+
+local function pop_theme()
+  if #theme_vars > 0 then
+    reaper.ImGui_PopStyleVar(ctx, #theme_vars)
+  end
+  if #theme_colors > 0 then
+    reaper.ImGui_PopStyleColor(ctx, #theme_colors)
+  end
+end
+
+local card_flags = 0
+for _, name in ipairs({ "AutoResizeY", "AlwaysAutoResize", "Borders" }) do
+  local flag = const("ImGui_ChildFlags_" .. name)
+  if flag then
+    card_flags = card_flags | flag
+  end
+end
+
+local function with_text(rgba, body)
+  if COL_TEXT then
+    reaper.ImGui_PushStyleColor(ctx, COL_TEXT, rgba)
+  end
+  body()
+  if COL_TEXT then
+    reaper.ImGui_PopStyleColor(ctx)
+  end
+end
+
+local function heading(text)
+  with_text(ORCHID, function()
+    reaper.ImGui_Text(ctx, text)
+  end)
+end
+
+local function hint(text)
+  with_text(MIST_DIM, function()
+    reaper.ImGui_TextWrapped(ctx, text)
+  end)
+end
+
+local function gap(h)
+  reaper.ImGui_Dummy(ctx, 0, h or 6)
+end
+
+local function card(id, body)
+  local style_count = 0
+  local rounding = const("ImGui_StyleVar_ChildRounding")
+  local padding = const("ImGui_StyleVar_WindowPadding")
+  if rounding then
+    reaper.ImGui_PushStyleVar(ctx, rounding, 12)
+    style_count = style_count + 1
+  end
+  if padding then
+    reaper.ImGui_PushStyleVar(ctx, padding, 14, 12)
+    style_count = style_count + 1
+  end
+
+  local function pop_styles()
+    if style_count > 0 then
+      reaper.ImGui_PopStyleVar(ctx, style_count)
+      style_count = 0
+    end
+  end
+
+  -- Largura 0 = o que ainda cabe no pai. Medir na mão deixa o cartão maior que a janela.
+  local ok_all, err_all = pcall(function()
+    local child_open = reaper.ImGui_BeginChild(ctx, id, 0, 0, card_flags)
+    if child_open then
+      body()
+    end
+    reaper.ImGui_EndChild(ctx)
+  end)
+  pcall(pop_styles)
+  if not ok_all then
+    error(err_all, 0)
+  end
+  gap(10)
+end
+
+local function wide_button(label, accent)
+  local w = select(1, reaper.ImGui_GetContentRegionAvail(ctx))
+  local pushed = false
+  if accent and COL_BUTTON then
+    reaper.ImGui_PushStyleColor(ctx, COL_BUTTON, ORCHID)
+    reaper.ImGui_PushStyleColor(ctx, COL_BUTTON_HOVERED, ORCHID)
+    reaper.ImGui_PushStyleColor(ctx, COL_BUTTON_ACTIVE, ORCHID)
+    pushed = true
+  end
+  local clicked = reaper.ImGui_Button(ctx, label, w, 34)
+  if pushed then
+    reaper.ImGui_PopStyleColor(ctx, 3)
+  end
+  return clicked
+end
+
+local function segment(options, current, on_pick)
+  local n = #options
+  local w = select(1, reaper.ImGui_GetContentRegionAvail(ctx))
+  local spacing = 8
+  local bw = math.floor((w - spacing * (n - 1)) / n)
+  for i, opt in ipairs(options) do
+    if i > 1 then
+      reaper.ImGui_SameLine(ctx, 0, spacing)
+    end
+    local pushed = 0
+    if current == opt.id and COL_BUTTON then
+      reaper.ImGui_PushStyleColor(ctx, COL_BUTTON, ORCHID)
+      reaper.ImGui_PushStyleColor(ctx, COL_BUTTON_HOVERED, ORCHID)
+      reaper.ImGui_PushStyleColor(ctx, COL_BUTTON_ACTIVE, ORCHID)
+      pushed = 3
+    end
+    if reaper.ImGui_Button(ctx, opt.label, bw, 32) then
+      on_pick(opt.id)
+    end
+    if pushed > 0 then
+      reaper.ImGui_PopStyleColor(ctx, pushed)
+    end
+  end
+end
+
+local function stat_line(label, value)
+  with_text(MIST_DIM, function()
+    reaper.ImGui_Text(ctx, label)
+  end)
+  reaper.ImGui_SameLine(ctx)
+  local vw = select(1, reaper.ImGui_CalcTextSize(ctx, value))
+  local cursor_x = reaper.ImGui_GetCursorPosX(ctx)
+  local avail = select(1, reaper.ImGui_GetContentRegionAvail(ctx))
+  reaper.ImGui_SetCursorPosX(ctx, cursor_x + math.max(0, avail - vw))
+  reaper.ImGui_Text(ctx, value)
+end
+
+local function field_slider(caption, id, value, lo, hi)
+  hint(caption)
+  reaper.ImGui_PushItemWidth(ctx, -1)
+  local changed, new_value = reaper.ImGui_SliderInt(ctx, id, value, lo, hi)
+  reaper.ImGui_PopItemWidth(ctx)
   return changed, new_value
 end
 
 local function draw()
-  reaper.ImGui_TextWrapped(ctx, "A música original marca o tempo. Só o instrumento é corrigido.")
-  reaper.ImGui_Separator(ctx)
+  hint("A música original marca o tempo. Só o instrumento é corrigido.")
+  gap(8)
 
-  reaper.ImGui_Text(ctx, "Referência")
-  reaper.ImGui_TextWrapped(ctx, state.ref_label)
-  if reaper.ImGui_Button(ctx, "Definir referência") then
-    local info, err = capture_selected()
-    if not info then
-      state.message = err
-    else
-      state.ref_guid = info.guid
-      state.ref_label = info.label
-      clear_analysis()
-      state.message = "Referência definida."
-    end
-  end
-
-  reaper.ImGui_Text(ctx, "Instrumento")
-  reaper.ImGui_TextWrapped(ctx, state.tgt_label)
-  if reaper.ImGui_Button(ctx, "Definir instrumento") then
-    local info, err = capture_selected()
-    if not info then
-      state.message = err
-    else
-      state.tgt_guid = info.guid
-      state.tgt_label = info.label
-      clear_analysis()
-      state.message = "Instrumento definido."
-    end
-  end
-
-  local toggled, all_items = reaper.ImGui_Checkbox(
-    ctx,
-    "Todos os itens da faixa do instrumento que cruzam a referência",
-    state.all_items
-  )
-  if toggled and all_items ~= state.all_items then
-    state.all_items = all_items
-    clear_analysis()
-    state.message = "A seleção de itens mudou. Analise de novo."
-  end
-
-  reaper.ImGui_Separator(ctx)
-  reaper.ImGui_Text(ctx, "Modo")
-  if reaper.ImGui_RadioButton(ctx, "Esticar", state.mode == "stretch") then
-    state.mode = "stretch"
-  end
-  reaper.ImGui_SameLine(ctx)
-  if reaper.ImGui_RadioButton(ctx, "Cortar", state.mode == "slice") then
-    state.mode = "slice"
-  end
-
-  reaper.ImGui_Text(ctx, "Perfil")
-  if reaper.ImGui_RadioButton(ctx, "Guitarra", state.profile == "guitar") then
-    if state.profile ~= "guitar" then
-      state.profile = "guitar"
-      clear_analysis()
-      state.message = "Perfil alterado. Analise de novo."
-    end
-  end
-  reaper.ImGui_SameLine(ctx)
-  if reaper.ImGui_RadioButton(ctx, "Baixo", state.profile == "bass") then
-    if state.profile ~= "bass" then
-      state.profile = "bass"
-      clear_analysis()
-      state.message = "Perfil alterado. Analise de novo."
-    end
-  end
-
-  if reaper.ImGui_BeginCombo(ctx, "Grade", division_label()) then
-    for _, div in ipairs(DIVS) do
-      local clicked = reaper.ImGui_Selectable(ctx, div.label, state.division == div.id)
-      if clicked then
-        state.division = div.id
-        state.dirty = true
+  card("faixas", function()
+    heading("Faixas")
+    gap(4)
+    hint("Referência")
+    reaper.ImGui_TextWrapped(ctx, state.ref_label)
+    gap(2)
+    if wide_button("Definir referência") then
+      local info, err = capture_selected()
+      if not info then
+        state.message = err
+      else
+        state.ref_guid = info.guid
+        state.ref_label = info.label
+        clear_analysis()
+        state.message = "Referência definida."
       end
     end
-    reaper.ImGui_EndCombo(ctx)
+    gap(6)
+    reaper.ImGui_Separator(ctx)
+    gap(4)
+    hint("Instrumento")
+    reaper.ImGui_TextWrapped(ctx, state.tgt_label)
+    gap(2)
+    if wide_button("Definir instrumento") then
+      local info, err = capture_selected()
+      if not info then
+        state.message = err
+      else
+        state.tgt_guid = info.guid
+        state.tgt_label = info.label
+        clear_analysis()
+        state.message = "Instrumento definido."
+      end
+    end
+    gap(4)
+    local toggled, all_items = reaper.ImGui_Checkbox(
+      ctx,
+      "Todos os itens da faixa que cruzam a referência",
+      state.all_items
+    )
+    if toggled and all_items ~= state.all_items then
+      state.all_items = all_items
+      clear_analysis()
+      state.message = "A seleção de itens mudou. Analise de novo."
+    end
+  end)
+
+  card("correcao", function()
+    heading("Correção")
+    gap(6)
+    hint("Modo")
+    segment({
+      { id = "stretch", label = "Esticar" },
+      { id = "slice", label = "Cortar" },
+    }, state.mode, function(id)
+      state.mode = id
+    end)
+    gap(6)
+    hint("Perfil")
+    segment({
+      { id = "guitar", label = "Guitarra" },
+      { id = "bass", label = "Baixo" },
+    }, state.profile, function(id)
+      if state.profile ~= id then
+        state.profile = id
+        clear_analysis()
+        state.message = "Perfil alterado. Analise de novo."
+      end
+    end)
+    gap(8)
+    hint("Grade")
+    reaper.ImGui_PushItemWidth(ctx, -1)
+    if reaper.ImGui_BeginCombo(ctx, "##grade", division_label()) then
+      for _, div in ipairs(DIVS) do
+        local clicked = reaper.ImGui_Selectable(ctx, div.label, state.division == div.id)
+        if clicked then
+          state.division = div.id
+          state.dirty = true
+        end
+      end
+      reaper.ImGui_EndCombo(ctx)
+    end
+    reaper.ImGui_PopItemWidth(ctx)
+    gap(6)
+    local strength_changed, strength = field_slider("Força", "##forca", state.strength, 0, 100)
+    if strength_changed then
+      state.strength = strength
+      state.dirty = true
+    end
+    local window_changed, window = field_slider("Janela máxima", "##janela", state.window, 0, 100)
+    if window_changed then
+      state.window = window
+      state.dirty = true
+    end
+    local bpm_changed, manual_bpm = field_slider("BPM manual (0 = automático)", "##bpm", state.manual_bpm, 0, 220)
+    if bpm_changed then
+      state.manual_bpm = manual_bpm
+      state.dirty = true
+    end
+  end)
+
+  if state.job or state.heard_bpm or state.stats then
+    card("resultado", function()
+      heading("Resultado")
+      gap(4)
+      if state.job then
+        reaper.ImGui_ProgressBar(ctx, state.progress, -1, 18, state.progress_label)
+        gap(6)
+      end
+      if state.heard_bpm then
+        if state.analysis and state.analysis.detected_bpm then
+          stat_line("BPM detectado", string.format("%.1f", state.analysis.detected_bpm))
+        end
+        local suffix = (state.manual_bpm >= 40) and " manual" or ""
+        stat_line("BPM usado", string.format("%.1f%s", state.heard_bpm, suffix))
+      end
+      if state.beats then
+        stat_line("Tempos", tostring(#state.beats))
+      end
+      if state.stats then
+        local s = state.stats
+        stat_line("Ataques", tostring(s.detected))
+        stat_line("Na região comum", tostring(s.overlap))
+        stat_line("Serão movidos", tostring(s.moved))
+        stat_line("Deslocamento médio", string.format("%d ms", math.floor(s.mean_ms + 0.5)))
+        stat_line("Deslocamento máximo", string.format("%d ms", math.floor(s.max_ms + 0.5)))
+        if s.limited > 0 then
+          stat_line("Limitados", tostring(s.limited))
+        end
+      end
+    end)
   end
 
-  local strength_changed, strength = slider_int("Força (%)", state.strength, 0, 100)
-  if strength_changed then
-    state.strength = strength
-    state.dirty = true
-  end
-  local window_changed, window = slider_int("Janela máxima (%)", state.window, 0, 100)
-  if window_changed then
-    state.window = window
-    state.dirty = true
-  end
-  local bpm_changed, manual_bpm = slider_int("BPM manual (0 = automático)", state.manual_bpm, 0, 220)
-  if bpm_changed then
-    state.manual_bpm = manual_bpm
-    state.dirty = true
+  if state.message and state.message ~= "" then
+    hint(state.message)
+    gap(8)
   end
 
-  reaper.ImGui_Separator(ctx)
-  if reaper.ImGui_Button(ctx, state.job and "Analisando..." or "Analisar") and not state.job then
+  if state.job and reaper.ImGui_BeginDisabled then
+    reaper.ImGui_BeginDisabled(ctx, true)
+  end
+  if wide_button(state.job and "Analisando..." or "Analisar") and not state.job then
     start_analysis()
   end
-
-  if state.job then
-    reaper.ImGui_ProgressBar(ctx, state.progress, -1, 0, state.progress_label)
+  if state.job and reaper.ImGui_EndDisabled then
+    reaper.ImGui_EndDisabled(ctx)
   end
-
-  if state.heard_bpm then
-    if state.analysis and state.analysis.detected_bpm then
-      reaper.ImGui_Text(ctx, string.format("BPM detectado: %.1f", state.analysis.detected_bpm))
-    end
-    local suffix = (state.manual_bpm >= 40) and " (manual)" or ""
-    reaper.ImGui_Text(ctx, string.format("BPM usado: %.1f%s", state.heard_bpm, suffix))
-  end
-  if state.beats then
-    reaper.ImGui_Text(ctx, string.format("Tempos: %d", #state.beats))
-  end
-  if state.stats then
-    local s = state.stats
-    reaper.ImGui_Text(ctx, string.format("Ataques: %d", s.detected))
-    reaper.ImGui_Text(ctx, string.format("Na região comum: %d", s.overlap))
-    reaper.ImGui_Text(ctx, string.format("Serão movidos: %d", s.moved))
-    reaper.ImGui_Text(ctx, string.format("Deslocamento médio: %d ms", math.floor(s.mean_ms + 0.5)))
-    reaper.ImGui_Text(ctx, string.format("Deslocamento máximo: %d ms", math.floor(s.max_ms + 0.5)))
-    if s.limited > 0 then
-      reaper.ImGui_Text(ctx, string.format("Limitados pelo esticamento: %d", s.limited))
-    end
-  end
-
-  reaper.ImGui_TextWrapped(ctx, state.message or "")
-
+  gap(6)
   local disable = state.block_apply or state.job ~= nil
   if reaper.ImGui_BeginDisabled then
     reaper.ImGui_BeginDisabled(ctx, disable)
   end
-  if reaper.ImGui_Button(ctx, "Aplicar") and not disable then
+  if wide_button("Aplicar", true) and not disable then
     do_apply()
   end
   if reaper.ImGui_EndDisabled then
@@ -947,23 +1199,37 @@ local function loop()
   if not sized then
     local cond = const("ImGui_Cond_FirstUseEver")
     if cond then
-      reaper.ImGui_SetNextWindowSize(ctx, 480, 680, cond)
+      reaper.ImGui_SetNextWindowSize(ctx, 440, 760, cond)
     else
-      reaper.ImGui_SetNextWindowSize(ctx, 480, 680)
+      reaper.ImGui_SetNextWindowSize(ctx, 440, 760)
     end
     sized = true
   end
+  if reaper.ImGui_SetNextWindowSizeConstraints then
+    reaper.ImGui_SetNextWindowSizeConstraints(ctx, 400, 520, 720, 1400)
+  end
 
+  push_theme()
   local visible, open = reaper.ImGui_Begin(ctx, "autoQuantize", true)
+  local ok_draw, err_draw = true, nil
   if visible then
-    local ok_draw, err_draw = pcall(draw)
+    ok_draw, err_draw = pcall(draw)
+  end
+  local ctx_ok = true
+  if reaper.ImGui_ValidatePtr then
+    ctx_ok = reaper.ImGui_ValidatePtr(ctx, "ImGui_Context*")
+  end
+  if visible and ctx_ok then
     reaper.ImGui_End(ctx)
-    if not ok_draw then
-      cancel_job()
-      reaper.ShowConsoleMsg("autoQuantize: " .. tostring(err_draw) .. "\n")
-      state.message = "Erro na janela. Veja o console do Reaper."
-      open = false
-    end
+  end
+  if ctx_ok then
+    pop_theme()
+  end
+  if not ok_draw then
+    cancel_job()
+    reaper.ShowConsoleMsg("autoQuantize: " .. tostring(err_draw) .. "\n")
+    state.message = "Erro na janela. Veja o console do Reaper."
+    open = false
   end
 
   if open then
